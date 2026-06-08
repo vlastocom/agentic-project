@@ -5,6 +5,17 @@
 # Run from inside the worktree. Idempotent. No-op when invoked from the
 # main worktree itself.
 #
+# Sprint-tip re-resolution: after linking local state, the script
+# fast-forwards the worktree branch onto the current sprint-branch tip
+# (git merge --ff-only). This eliminates base drift when a subagent
+# worktree was forked before earlier tasks merged their branches into the
+# sprint tip. The sprint branch is resolved in order:
+#   1. $SPRINT_BRANCH env var (explicitly passed by the orchestrator)
+#   2. Any local branch whose name matches sprint-* (auto-detected)
+# If no sprint branch exists the ff step is skipped silently. Genuine
+# divergence (worktree has commits not on the sprint branch) fails
+# loudly — no silent merge commits.
+#
 # This is the project-agnostic template. **Tailor the link_if_missing
 # and link_file_if_missing calls below to the items your project
 # actually keeps gitignored** — a backend-only project drops
@@ -90,5 +101,44 @@ if [[ ! -e "$WORKTREE/.secrets/db-api.txt" ]]; then
     echo "BOOTSTRAP FAIL: .secrets/db-api.txt not present (main worktree missing it?)" >&2
     exit 1
 fi
+
+# ----- sprint-tip re-resolution -------------------------------------------
+# Resolve the sprint branch: honour $SPRINT_BRANCH if set, otherwise find
+# the first local branch whose name starts with 'sprint-'.
+RESOLVED_SPRINT_BRANCH=""
+if [[ -n "${SPRINT_BRANCH:-}" ]]; then
+    if git rev-parse --verify "$SPRINT_BRANCH" &>/dev/null; then
+        RESOLVED_SPRINT_BRANCH="$SPRINT_BRANCH"
+    else
+        echo "BOOTSTRAP WARN: SPRINT_BRANCH='$SPRINT_BRANCH' does not resolve to a known ref; skipping ff step" >&2
+    fi
+else
+    # Auto-detect: find any local branch matching sprint-*
+    ALL_BRANCHES="$(git branch --format='%(refname:short)')"
+    while IFS= read -r br; do
+        if [[ "$br" == sprint-* ]]; then
+            RESOLVED_SPRINT_BRANCH="$br"
+            break
+        fi
+    done <<<"$ALL_BRANCHES"
+fi
+
+if [[ -n "$RESOLVED_SPRINT_BRANCH" ]]; then
+    SPRINT_TIP="$(git rev-parse "$RESOLVED_SPRINT_BRANCH")"
+    WORKTREE_HEAD="$(git rev-parse HEAD)"
+    if [[ "$WORKTREE_HEAD" == "$SPRINT_TIP" ]]; then
+        echo "sprint tip: already current ($RESOLVED_SPRINT_BRANCH)"
+    else
+        echo "sprint tip: fast-forwarding worktree onto $RESOLVED_SPRINT_BRANCH ..."
+        # --ff-only refuses if the worktree has diverged, which is what we want:
+        # a loud failure rather than a silent merge commit.
+        if ! git merge --ff-only "$RESOLVED_SPRINT_BRANCH" 2>&1; then
+            echo "BOOTSTRAP FAIL: worktree has DIVERGED from $RESOLVED_SPRINT_BRANCH." \
+                 "A fast-forward is not possible. Resolve manually." >&2
+            exit 1
+        fi
+    fi
+fi
+# --------------------------------------------------------------------------
 
 echo "worktree ready: $WORKTREE"

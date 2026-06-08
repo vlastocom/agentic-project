@@ -786,8 +786,9 @@ master copy of every gitignored bit of local state. Each new worktree
 gets symlinks back to the main worktree's copies — single source of
 truth, no drift, no duplicated secrets.
 
-Per-project script `scripts/setup-worktree.sh` performs the linking.
-Run idempotently from inside any worktree:
+Per-project script `scripts/setup-worktree.sh` performs the linking
+**and** the sprint-tip re-resolution (see below). Run idempotently
+from inside any worktree:
 
 ```bash
 #!/usr/bin/env bash
@@ -814,6 +815,33 @@ link_if_missing gradle.properties.local
 link_if_missing node_modules
 
 [[ -e "$WORKTREE/.secrets" ]] || { echo "BOOTSTRAP FAIL: .secrets missing"; exit 1; }
+
+# Sprint-tip re-resolution (see §8.5 below for rationale).
+# Honour $SPRINT_BRANCH if set; otherwise auto-detect any sprint-* branch.
+RESOLVED_SPRINT_BRANCH=""
+if [[ -n "${SPRINT_BRANCH:-}" ]]; then
+    git rev-parse --verify "$SPRINT_BRANCH" &>/dev/null \
+        && RESOLVED_SPRINT_BRANCH="$SPRINT_BRANCH"
+else
+    while IFS= read -r br; do
+        [[ "$br" == sprint-* ]] && { RESOLVED_SPRINT_BRANCH="$br"; break; }
+    done < <(git branch --format='%(refname:short)')
+fi
+
+if [[ -n "$RESOLVED_SPRINT_BRANCH" ]]; then
+    SPRINT_TIP="$(git rev-parse "$RESOLVED_SPRINT_BRANCH")"
+    if [[ "$(git rev-parse HEAD)" == "$SPRINT_TIP" ]]; then
+        echo "sprint tip: already current ($RESOLVED_SPRINT_BRANCH)"
+    else
+        echo "sprint tip: fast-forwarding onto $RESOLVED_SPRINT_BRANCH ..."
+        git merge --ff-only "$RESOLVED_SPRINT_BRANCH" || {
+            echo "BOOTSTRAP FAIL: worktree DIVERGED from $RESOLVED_SPRINT_BRANCH." \
+                 "Resolve manually." >&2
+            exit 1
+        }
+    fi
+fi
+
 echo "worktree ready: $WORKTREE"
 ```
 
@@ -821,6 +849,36 @@ The list of items to link is **project-specific** — a backend-only
 project skips `node_modules`, a non-Gradle project skips
 `gradle.properties.local`. Operators tailor the script to their stack
 and update it when the project's local-state surface changes.
+
+#### Sprint-tip re-resolution — eliminating base drift
+
+A subagent worktree is typically created via:
+
+```bash
+git worktree add -b agent-<name> <path> <sprint-branch>
+```
+
+The start-point is the sprint-branch tip **at the moment `git worktree
+add` runs**. As earlier tasks finish and merge their branches back into
+the sprint branch, every worktree created before those merges carries
+only the pre-merge content. This is "base drift" — the worktree's
+branch has silently fallen behind.
+
+`setup-worktree.sh` fixes this on every invocation. After symlinking
+local state it:
+
+1. Resolves the sprint branch (`$SPRINT_BRANCH` env var, or first local
+   `sprint-*` branch).
+2. Compares the worktree HEAD to the sprint-branch tip.
+3. If behind: runs `git merge --ff-only <sprint-branch>` to fast-forward.
+4. If identical: prints "already current" and skips (idempotent no-op).
+5. If diverged (worktree has commits not on the sprint branch): **fails
+   loudly**. The `--ff-only` flag causes git to refuse, and the script
+   exits non-zero with a clear message. No silent merge commit is produced.
+
+The orchestrator may pass `SPRINT_BRANCH=sprint-<id>` explicitly. This
+is the preferred path when the orchestrator knows the sprint ID — it
+avoids ambiguity if multiple sprint branches are present locally.
 
 #### Orchestrator first-action contract
 
