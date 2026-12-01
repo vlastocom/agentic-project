@@ -10,7 +10,7 @@ taxonomy, subagent definitions and a library of skills for sprint-driven
 development. Drop it into a new project to inherit the workflow without
 re-deriving it from scratch.
 
-Battle-tested in: [nest](../../finance/nest), [taskdb](../taskdb).
+Battle-tested in: [nest](../../finance/nest/nest), [taskdb](../taskdb).
 
 Sister toolkit: [agentic-team](../agentic-team) — Slack-driven daemon
 agents for operations-style work (PA, bookkeeping, multi-agent teams).
